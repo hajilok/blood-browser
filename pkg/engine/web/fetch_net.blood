@@ -20,6 +20,7 @@ priv fn network_event(mut rt: js.Runtime, move e: BoundEvent) {
     let last = event is .Done | .Failed | .WsClosed
     if last { let _ = rt.host.network.persistent.remove(event_id(event)) }
     if api == API_SERVICE { service_script(mut rt,token,move event); return }
+    if api == API_MEDIA { media_event(mut rt,token,move event); return }
     if api == API_WORKER { worker_loaded(mut rt.host,token,move event); return }
     if api == API_BEACON {
         if last { rt.host.network.keepalive = rt.host.network.keepalive.saturating_sub(token.to_u64()) }

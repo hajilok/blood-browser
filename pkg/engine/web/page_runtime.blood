@@ -165,6 +165,8 @@ priv fn run_task(mut rt: js.Runtime) -> bool fails { js.Throw } {
     match move task {
         .Network(e) => network_event(mut rt, move e)
         .HtmlResources => resource_events(mut rt)
+        .Drawings(list) => drawings_loaded(mut rt, list)
+        .Slots => slots_parsed(mut rt)
         .ScriptUrl(url) => script_url(mut rt, url)?
         .Unload { ask } => unload_here(mut rt, ask)
         .Traverse { url, state } => traverse_here(mut rt, url, state)
@@ -236,6 +238,9 @@ priv fn run_callback(mut rt: js.Runtime, kind: Callback, handle: u32, stamp_ms: 
         .Rejection => notify_rejections(mut rt)
         .Handled => notify_handled(mut rt, handle)
         .Details => notify_details(mut rt, handle)
+        .TimedBegin => timed_due(mut rt, handle, true)
+        .TimedEnd => timed_due(mut rt, handle, false)
+        .Media => media_due(mut rt, handle)
         .ScriptFailure => script_failure(mut rt, handle)
 
         .Service => service_run(mut rt,handle)?
