@@ -1,0 +1,20 @@
+namespace web
+
+test "forms: a javascript: action runs as a task, unless the submission is refused" {
+    let p = input_page("<script>var L=[]</script><form id=f method=post action='javascript:L.push(1);void 0'><button id=c formaction='javascript:L.push(2);void 0'>x</button></form>")?
+    defer p.close()
+    let _ = p.evaluate("f.submit();c.click();L.push(0)")?
+    p.wait_for_function("L.length===3", 1500)?
+    assert p.evaluate("L.join()")? == "\"0,1,2\""
+    let _ = p.evaluate("f.onsubmit=()=>false;c.click()")?
+    let _ = p.evaluate("new Promise(r=>setTimeout(r,30))")?
+    assert p.evaluate("L.length")? == "3"
+}
+
+test "links: xlink:href from markup is an address, a plain attribute of that name isn't" {
+    let p = input_page("<script>var L=[]</script><svg><a xlink:href='javascript:L.push(1);void 0'><text id=c>x</text></a><a id=b><text id=t>y</text></a></svg>")?
+    defer p.close()
+    let _ = p.evaluate("b.setAttribute('xlink:href','javascript:L.push(2);void 0');for(const e of [t,c])e.dispatchEvent(new MouseEvent('click',{bubbles:true}))")?
+    p.wait_for_function("L.length>0", 1500)?
+    assert p.evaluate("L.join()")? == "\"1\""
+}
