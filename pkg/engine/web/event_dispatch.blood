@@ -184,7 +184,9 @@ pub fn dispatch_event(mut rt: js.Runtime, target: Ref, h: Handle, trusted: bool)
 priv fn matching_listener(l: EventListenerRecord, capture: bool, name: str) -> Option<(js.Value, bool, bool, bool)> {
     if l.removed || l.capture != capture { return .None }
     if l.handler {
-        if handler_event(l.name) != name { return .None }
+        // Speech has an `onend` as well, for `end` itself.
+        let timed = name is "beginEvent" | "endEvent" | "repeatEvent" && l.name == handler_property(name)
+        if handler_event(l.name) != name && !timed { return .None }
     } else if l.name != name { return .None }
     .Some((l.callback, l.handler, l.once, l.passive))
 }
@@ -258,6 +260,9 @@ priv fn handler_property(name: str) -> view str {
         "webkitAnimationEnd" => "webkitanimationend"
         "webkitAnimationIteration" => "webkitanimationiteration"
         "webkitTransitionEnd" => "webkittransitionend"
+        "beginEvent" => "begin"
+        "endEvent" => "end"
+        "repeatEvent" => "repeat"
         _ => name
     }
 }

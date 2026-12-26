@@ -1,0 +1,50 @@
+namespace web
+
+test "markup: media that names no file fails, pictures stay silent" {
+    assert tasks("<video><source onerror='L.push(event.target.tagName)'></video><audio src='' onerror='L.push(this.tagName)'></audio>", 2)? == "\"SOURCE AUDIO\""
+    assert tasks("<video src='' onerror='L.push(1)'><source onerror='L.push(2)'></video><picture><source onerror='L.push(3)'></picture>", 1)? == "\"1\""
+}
+
+/// How often a player failed when the server answered like that. Status 0 is no answer at all.
+priv fn media_errors(status: u16, mime: str) -> str fails { std.sys.IoError, ScriptError } {
+    let p = input_page("<script>var L=[]</script><video src=a.mp4 onerror='L.push(1)'></video>")?
+    defer p.close()
+    let _ = p.evaluate("new Promise(r=>setTimeout(r,20))")?
+    let found: u64 = 0
+    for id in p.host.loads.keys_view() {
+        if p.host.loads.get_view(id) is .Some(r) && r.what is .Bound { api, .. } && api == API_MEDIA { found = id }
+    }
+    let id = net.ReqId { raw: found }
+    if status == 0 { p.host.on_event(.Failed { id, kind: .Connect, message: "refused" }) }
+    else {
+        p.host.on_event(.Head { id, head: net.Head { status, status_text: "", url: "https://events.test/a.mp4", redirected: false, headers: [net.Header { name: "content-type", value: base.own(mime) }], protocol: "h2" } })
+        p.host.on_event(.Failed { id, kind: .Aborted, message: "stopped" })
+    }
+    let _ = p.evaluate("new Promise(r=>setTimeout(r,20))")?
+    p.evaluate("L.length")?
+}
+
+test "media: only the head of an answer decides, once" {
+    assert media_errors(0, "")? == "1"
+    assert media_errors(404, "video/mp4")? == "1"
+    assert media_errors(200, "text/html")? == "1"
+    assert media_errors(206, "video/mp4")? == "0"
+    assert media_errors(200, "application/octet-stream")? == "0"
+}
+
+test "markup: each source has its turn, by type and by address" {
+    assert tasks("<video><source src=a type=text/html onerror='L.push(1)'><source onerror='L.push(2)'></video>", 2)? == "\"1 2\""
+}
+
+test "media: new Audio() with an address loads it" {
+    assert tasks("<script>var a=new Audio('');a.onerror=()=>L.push('new')</script>", 1)? == "\"new\""
+}
+
+test "media: a file that the policy forbids fails" {
+    assert tasks("<meta http-equiv=content-security-policy content=\"media-src 'none'\"><video src=a.mp4 onerror='L.push(1)'></video>", 1)? == "\"1\""
+}
+
+test "media: what surely isn't media" {
+    assert !could_be_media("text/html") && !could_be_media("application/json") && !could_be_media("image/png")
+    assert could_be_media("video/mp4") && could_be_media("application/octet-stream") && could_be_media("")
+}

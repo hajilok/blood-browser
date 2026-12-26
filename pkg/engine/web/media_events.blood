@@ -1,0 +1,92 @@
+/// Audio and video aren't played, so their files aren't fetched either. Only when someone listens for
+/// `error` is the server asked, up to the head of its answer: a file that is missing or no media fails.
+namespace web
+
+priv const API_MEDIA: u32 = 0x4D454449
+
+priv fn is_media(d: dom.Document, n: base.NodeId) -> bool { d.is_element(n, base.atom.VIDEO) || d.is_element(n, base.atom.AUDIO) }
+
+/// `n`, a player or a `<source>`, came into the document or has another address.
+priv fn media_changed(mut h: Host, n: base.NodeId) {
+    if !h.o.scripts { return }
+    let m = if h.doc.is_element(n, base.atom.SOURCE) { h.doc.at(n).parent } else { n }
+    if m.is_none() || !is_media(h.doc, m) || h.view.scripts.media.contains(m.ix) { return }
+    if !h.doc.has_attr(m, base.atom.SRC) && h.doc.find(m, base.atom.SOURCE).is_none() { return }
+    h.view.scripts.media.push(m.ix)
+    h.schedule(.Media, m.ix, 0, false)
+}
+
+priv fn media_due(mut rt: js.Runtime, ix: u32) {
+    if !rt.host.view.scripts.media.contains(ix) { return }
+    rt.host.view.scripts.media.retain { x => x != ix }
+    if ix >= rt.host.doc.nodes.len() { return }
+    let m = base.NodeId { ix }
+    if rt.host.doc.has_attr(m, base.atom.SRC) { try_media(mut rt, m, m); return }
+    let first = rt.host.doc.at(m).first
+    try_sources(mut rt, m, first)
+}
+
+/// The next `<source>` of `m`, from the child `from` on.
+priv fn try_sources(mut rt: js.Runtime, m: base.NodeId, from: base.NodeId) {
+    let at = from
+    while at.is_some() && !rt.host.doc.is_element(at, base.atom.SOURCE) { at = rt.host.doc.at(at).next }
+    if at.is_some() { try_media(mut rt, m, at) }
+}
+
+priv fn try_media(mut rt: js.Runtime, m: base.NodeId, who: base.NodeId) {
+    if !media_heard(rt.host, m) { return }
+    let raw = base.own(attr_or_empty(rt.host.doc, who, base.atom.SRC).trim())
+    let kind = if who == m { "" } else { base.own(attr_or_empty(rt.host.doc, who, base.atom.TYPE)) }
+    if raw.is_empty() || !kind.is_empty() && HTMLMediaElement_can_play_type(kind).is_empty() { media_failed(mut rt, who); return }
+    let .Some(url) = rt.host.resolve(raw) else { media_failed(mut rt, who); return }
+    let mode: net.Mode = if rt.host.doc.has_attr(m, base.atom.CROSSORIGIN) { .Cors } else { .NoCors }
+    let _ = rt.host.fetch(net.Request { url, dest: .Media, mode, referrer: rt.host.doc.url.clone(), stream: true, headers: [net.Header { name: "range", value: "bytes=0-" }] }, API_MEDIA, who.ix)
+}
+
+/// Whether anyone would hear that `m` or one of its sources failed.
+priv fn media_heard(h: Host, m: base.NodeId) -> bool {
+    if node_hears(h, m, "error") { return true }
+    let c = h.doc.at(m).first
+    while c.is_some() {
+        if h.doc.is_element(c, base.atom.SOURCE) && node_hears(h, c, "error") { return true }
+        c = h.doc.at(c).next
+    }
+    false
+}
+
+priv fn media_event(mut rt: js.Runtime, ix: u32, move e: net.Event) {
+    let id = event_id(e)
+    let who = base.NodeId { ix }
+    match move e {
+        .Head { head, .. } => {
+            let bad = head.status >= 400 || !could_be_media(essence(header(head, "content-type")))
+            rt.host.view.scripts.media_answered.push(id)
+            rt.host.io.cancel(net.ReqId { raw: id })
+            if bad { media_failed(mut rt, who) }
+        }
+        .Failed { .. } | .Done { .. } => {
+            let answered = rt.host.view.scripts.media_answered.contains(id)
+            rt.host.view.scripts.media_answered.retain { x => x != id }
+            if !answered { media_failed(mut rt, who) }
+        }
+        _ => {}
+    }
+}
+
+/// Servers name media wrongly or not at all, and browsers look at the bytes. These are surely something else.
+priv fn could_be_media(mime: str) -> bool {
+    !(mime.starts_with("text/") || mime.starts_with("image/") || mime.starts_with("font/") || mime.ends_with("+json") || mime.ends_with("+xml")
+        || mime is "application/json" | "application/xml" | "application/javascript" | "application/pdf")
+}
+
+priv fn media_failed(mut rt: js.Runtime, who: base.NodeId) {
+    if who.ix >= rt.host.doc.nodes.len() { return }
+    let source = rt.host.doc.is_element(who, base.atom.SOURCE)
+    let m = if source { rt.host.doc.at(who).parent } else { who }
+    let r = node_target(rt.host.doc, who)
+    let _ = fire_event(mut rt, r, "error", false, false, false)
+    if source && m.is_some() && rt.host.doc.at(who).parent == m && is_media(rt.host.doc, m) && !rt.host.doc.has_attr(m, base.atom.SRC) {
+        let next = rt.host.doc.at(who).next
+        try_sources(mut rt, m, next)
+    }
+}

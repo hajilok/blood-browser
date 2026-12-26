@@ -1,0 +1,88 @@
+/// Declared SVG animations don't move anything here, but a page hears when they would begin and end.
+namespace web
+
+/// `<animate>` and its kind came into the document. Their time starts when the document has loaded.
+priv fn note_timed(mut h: Host, n: base.NodeId) {
+    if !h.o.scripts || !(h.doc.atoms.text(h.doc.at(n).name) is "animate" | "set" | "animateTransform" | "animateMotion") { return }
+    if h.view.scripts.loaded { start_timed(mut h, n) } else if !h.view.scripts.timed.contains(n) { h.view.scripts.timed.push(n) }
+}
+
+priv fn start_timers(mut h: Host) {
+    for n in std.mem.take(mut h.view.scripts.timed) { start_timed(mut h, n) }
+}
+
+priv fn start_timed(mut h: Host, n: base.NodeId) {
+    if n.ix >= h.doc.nodes.len() || !connected(h.doc, n) { return }
+    // Without a script on the page only an attribute can listen.
+    if h.view.scripts.realm == NO_SLOT && !has_html(h.doc, n, "onbegin") && !has_html(h.doc, n, "onend") { return }
+    let .Some(at) = timed_begin(h.doc, n) else { return }
+    h.schedule(.TimedBegin, n.ix, timed_ms(at), false)
+}
+
+priv fn timed_ms(seconds: f64) -> u32 { (std.num.clamp(seconds, 0.0, 2_000_000.0) * 1000.0).to_u32() }
+
+/// The first offset in `begin`, in seconds: 0 without the attribute. What starts with an event or another
+/// animation, or never, has none.
+priv fn timed_begin(d: dom.Document, n: base.NodeId) -> Option<f64> {
+    if !has_html(d, n, "begin") { return .Some(0.0) }
+    let best: Option<f64> = .None
+    let text = base.own(ha(d, n, "begin"))
+    for item in text.split(";") {
+        if clock_offset(item) is .Some(v) { best = .Some(std.num.min(best ?? v, v)) }
+    }
+    best
+}
+
+/// How long it is active, when that ends at all.
+priv fn timed_length(d: dom.Document, n: base.NodeId) -> Option<f64> {
+    let turn = clock_value(ha(d, n, "dur"))
+    let whole: Option<f64> = .None
+    let count = base.own(ha(d, n, "repeatCount").trim())
+    let limit = clock_value(ha(d, n, "repeatDur"))
+    if turn is .Some(t) && t > 0.0 && count != "indefinite" {
+        let times = std.num.parse_f64(count) ?? 1.0
+        if limit.is_none() || !count.is_empty() { whole = .Some(t * (if times > 0.0 { times } else { 1.0 })) }
+    }
+    if limit is .Some(l) && l > 0.0 { whole = .Some(std.num.min(whole ?? l, l)) }
+    if clock_offset(ha(d, n, "end")) is .Some(e) {
+        let left = std.num.max(0.0, e - (timed_begin(d, n) ?? 0.0))
+        whole = .Some(std.num.min(whole ?? left, left))
+    }
+    whole
+}
+
+priv fn clock_offset(text: str) -> Option<f64> {
+    let s = text.trim()
+    if s.starts_with("+") { return clock_value(s[1..]) }
+    if s.starts_with("-") { return .Some(-(clock_value(s[1..]) ?? return .None)) }
+    clock_value(s)
+}
+
+/// SMIL's clock value: `01:30:00.5`, `90:10`, `2.5h`, `4min`, `3s`, `20ms` or `7`.
+priv fn clock_value(text: str) -> Option<f64> {
+    let s = text.trim()
+    if s.is_empty() || !(s.byte(0) >= '0' && s.byte(0) <= '9' || s.byte(0) == '.') { return .None }
+    if s.contains(":") {
+        let total: f64 = 0.0
+        let parts: u32 = 0
+        for p in s.split(":") {
+            total = total * 60.0 + (std.num.parse_f64(p) ?? return .None)
+            parts += 1
+        }
+        return if parts > 3 { .None } else { .Some(total) }
+    }
+    let units: [(str, f64); 4] = [("ms", 0.001), ("min", 60.0), ("h", 3600.0), ("s", 1.0)]
+    for u in units {
+        if s.ends_with(u.0) { return .Some((std.num.parse_f64(s[..s.len() - u.0.len()]) ?? return .None) * u.1) }
+    }
+    .Some(std.num.parse_f64(s) ?? return .None)
+}
+
+priv fn timed_due(mut rt: js.Runtime, ix: u32, begin: bool) {
+    if ix >= rt.host.doc.nodes.len() { return }
+    let n = base.NodeId { ix }
+    if !connected(rt.host.doc, n) { return }
+    if begin && timed_length(rt.host.doc, n) is .Some(s) { rt.host.schedule(.TimedEnd, ix, timed_ms(s), false) }
+    let r = node_target(rt.host.doc, n)
+    let _ = fire_event(mut rt, r, if begin { "beginEvent" } else { "endEvent" }, false, false, false)
+}

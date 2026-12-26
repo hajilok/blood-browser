@@ -35,6 +35,7 @@ pub enum Task {
 pub enum Callback {
     Microtask, Timer, Animation, Idle
     Abort, Rejection, Handled, Transfer, Details, ScriptFailure
+    TimedBegin, TimedEnd, Media
     WebData, Service
     Platform, DatabaseCommit
     FrameMessage
@@ -333,10 +334,11 @@ priv fn next_task(mut p: Page, until: u64) -> u64 {
         let tick = edge - edge.saturating_sub(epoch) % FRAME_NS
         stamp = if p.host.hurry { a.at } else { std.num.max(a.at, tick) }
     }
-    if a.kind is .Details && p.host.view.scripts.realm == NO_SLOT && p.host.doc.atoms.find("ontoggle").is_none() {
+    if p.host.view.scripts.realm == NO_SLOT && (a.kind is .Details && p.host.doc.atoms.find("ontoggle").is_none() || a.kind is .Media && p.host.doc.atoms.find("onerror").is_none()) {
         // Nothing on this page could listen: don't start its scripts for that.
         let done = a.handle
         p.host.view.scripts.unfolded.retain { x => x != done }
+        p.host.view.scripts.media.retain { x => x != done }
         p.host.enter(back)
         return 0
     }

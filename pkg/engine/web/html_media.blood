@@ -5,11 +5,14 @@ namespace web
 pub struct TimeRanges {}
 pub struct MediaError {}
 
-pub fn Audio_new(mut d: dom.Document, src: Option<str>) -> base.NodeId {
-    let n = d.create_element("audio")
-    let a = d.atoms.intern("preload")
-    d.set_attr(n, a, "auto")
-    if src is .Some(url) { d.set_attr(n, base.atom.SRC, url) }
+pub fn Audio_new(mut rt: js.Runtime, src: Option<str>) -> base.NodeId {
+    let n = rt.host.doc.create_element("audio")
+    let a = rt.host.doc.atoms.intern("preload")
+    rt.host.doc.set_attr(n, a, "auto")
+    if src is .Some(url) {
+        rt.host.doc.set_attr(n, base.atom.SRC, url)
+        media_changed(mut rt.host, n)
+    }
     n
 }
 
@@ -31,6 +34,7 @@ pub fn HTMLMediaElement_pause() {}
 pub fn HTMLMediaElement_play(mut rt: js.Runtime) -> js.Value fails { js.Throw } { fail html_error(mut rt, "NotSupportedError") }
 pub fn HTMLMediaElement_load(mut rt: js.Runtime, this: base.NodeId) {
     HTMLMediaElement_set_current_time(mut rt, this, 0.0)
+    rt.host.view.scripts.media.retain { x => x != this.ix }
     if HTMLMediaElement_network_state(rt.host.doc, this) == 3 { let _ = html_event(mut rt, this, "error", false, false) }
 }
 pub fn HTMLVideoElement_video_width() -> u32 { 0 }
