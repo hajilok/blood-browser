@@ -181,13 +181,17 @@ priv fn input_close_dialog(mut rt: js.Runtime, n: base.NodeId) {
 /// Several changes before the task runs share a single notification, from
 /// the first old state to the current one. This includes detached details.
 priv fn queue_details(mut rt: js.Runtime, n: base.NodeId, was_open: bool) {
-    if !rt.host.doc.is_element(n, base.atom.DETAILS) || rt.host.events.details.contains(n.ix) { return }
+    if !rt.host.doc.is_element(n, base.atom.DETAILS) || rt.host.events.details.contains(n.ix) || rt.host.view.scripts.unfolded.contains(n.ix) { return }
     rt.host.events.details.insert(n.ix, was_open)
     rt.host.schedule(.Details, n.ix, 0, false)
 }
 
 priv fn notify_details(mut rt: js.Runtime, ix: u32) {
-    let .Some(was_open) = rt.host.events.details.remove(ix) else { return }
+    let changed = rt.host.events.details.remove(ix)
+    let fresh = rt.host.view.scripts.unfolded.contains(ix)
+    if fresh { rt.host.view.scripts.unfolded.retain { x => x != ix } }
+    let was_open = changed ?? false
+    if changed.is_none() && !fresh { return }
     if ix >= rt.host.doc.nodes.len() { return }
     let node = base.NodeId { ix }
     let open = rt.host.doc.has_attr(node, base.atom.OPEN)

@@ -1,0 +1,66 @@
+namespace web
+
+/// A page whose scripts wrote to `L`, once it has loaded and `want` is there.
+priv fn heard(body: str, want: str) -> str fails { std.sys.IoError, ScriptError } {
+    let p = input_page("<script>var L=[];addEventListener('load',()=>L.push('window'));document.addEventListener('DOMContentLoaded',()=>L.push('ready'))</script>$body")?
+    defer p.close()
+    let _ = p.wait_for_function("L.join(' ')==='$want'", 1500) catch { LoadError { .. } => {} }
+    p.evaluate("L.join(' ')")?
+}
+
+/// The same without the page's own events: tasks may come before or after those.
+priv fn tasks(body: str, count: u32) -> str fails { std.sys.IoError, ScriptError } {
+    let p = input_page("<script>var L=[]</script>$body")?
+    defer p.close()
+    let _ = p.wait_for_function("L.length>=$count", 1500) catch { LoadError { .. } => {} }
+    // One too many would come right after.
+    let _ = p.evaluate("new Promise(r=>setTimeout(r,20))")?
+    p.evaluate("L.join(' ')")?
+}
+
+test "markup: <details open> fires toggle once, from the parser, innerHTML and a copy" {
+    assert tasks("<details open ontoggle='L.push(event.type+event.oldState+event.newState)'>x</details><script>L.push('after')</script>", 2)? == "\"after toggleclosedopen\""
+    assert heard("<details open ontoggle='L.push(event.newState)'>x</details><details open id=q>y</details><script>q.addEventListener('toggle',()=>L.push('q'))</script>", "open q ready window")? == "\"open q ready window\""
+    assert tasks("<details ontoggle='L.push(1)'>x</details>", 0)? == "\"\""
+    assert tasks("<div id=d></div><script>d.innerHTML='<details open ontoggle=L.push(event.newState)>x</details>';L.push('sync')</script>", 2)? == "\"sync open\""
+    assert tasks("<details open id=q>x</details><script>c=q.cloneNode(true);c.ontoggle=()=>L.push('copy');document.body.append(c)</script>", 1)? == "\"copy\""
+}
+
+test "markup: <details open> closed before its toggle gets one event" {
+    assert tasks("<details open id=q ontoggle='L.push(event.oldState+event.newState)'>x</details><script>q.open=false</script>", 1)? == "\"closedclosed\""
+}
+
+test "markup: slots that the parser filled hear slotchange once" {
+    assert heard("<div><template shadowrootmode=open><slot onslotchange='L.push(this.assignedNodes().length)'></slot><slot name=empty onslotchange='L.push(9)'></slot></template>x<b>y</b></div>", "2 ready window")? == "\"2 ready window\""
+}
+
+test "markup: outermost drawings hear load right before the window, others don't" {
+    assert heard("<svg onload='L.push(this.childNodes.length+event.type+event.bubbles)'><rect/><rect/></svg>", "ready 2loadfalse window")? == "\"ready 2loadfalse window\""
+    assert heard("<svg onload='L.push(\"outer\")'><g onload='L.push(\"g\")'></g><svg onload='L.push(\"inner\")'></svg></svg>", "inner ready outer window")? == "\"inner ready outer window\""
+    assert heard("<svg id=s></svg><script>s.addEventListener('load',()=>L.push('svg'))</script>", "ready svg window")? == "\"ready svg window\""
+    assert heard("<template><svg onload='L.push(1)'></svg></template>", "ready window")? == "\"ready window\""
+}
+
+test "markup: an inner drawing from innerHTML hears load at once, an outer one doesn't" {
+    assert heard("<script>x=document.createElement('div');x.innerHTML='<svg><svg onload=L.push(1)></svg></svg><svg onload=L.push(2)></svg>';L.push('sync')</script>", "1 sync ready window")? == "\"1 sync ready window\""
+}
+
+test "markup: handlers in a sandbox or against the policy stay silent" {
+    assert heard("<iframe sandbox srcdoc='<svg onload=parent.L.push(1)></svg><details open ontoggle=parent.L.push(2)>'></iframe>", "ready window")? == "\"ready window\""
+    assert heard("<meta http-equiv=content-security-policy content=\"script-src-attr 'none'\"><svg onload='L.push(1)'></svg><details open ontoggle='L.push(2)'>x</details>", "ready window")? == "\"ready window\""
+}
+
+test "markup: an animation's handler runs on a page without any script" {
+    let p = input_page("<style>@keyframes a{from{top:0}}</style><b id=b style='animation:a 1s' onanimationstart='this.title=event.type'>x</b>")?
+    defer p.close()
+    p.wait_for_function("b.title==='animationstart'", 1500)?
+}
+
+test "markup: a toggle that hasn't been is work left on the page" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    assert !hydration_task(h, now())
+    h.schedule(.Details, 1, 0, false)
+    assert hydration_task(h, now())
+}

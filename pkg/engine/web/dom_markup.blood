@@ -47,6 +47,7 @@ pub fn copy_room(mut rt: js.Runtime, n: base.NodeId) fails { js.Throw } {
 /// "Fragment parsing": `text` as it would be inside `context`, in a fragment of the same document.
 pub fn parse_markup(mut rt: js.Runtime, context: base.NodeId, text: str, shadows: bool, detached: bool = false) -> base.NodeId fails { js.Throw } {
     let doc = doc_of(rt.host.doc, context)
+    let made = rt.host.doc.nodes.len()
     markup_room(mut rt, text)?
     if rt.host.doc.is_html(doc) {
         let f = html.parse_fragment_with(mut rt.host.doc, context, text, html.Options { scripting: markup_scripting(rt), shadow_roots: shadows })
@@ -61,6 +62,7 @@ pub fn parse_markup(mut rt: js.Runtime, context: base.NodeId, text: str, shadows
             let owner = Node_owner_document(mut rt, context)
             images_made(mut rt, f, owner)
         }
+        fragment_made(mut rt, made)
         return f
     }
     let f = parse_xml_fragment(mut rt, context, text)?
@@ -182,10 +184,13 @@ pub fn parse_into(mut rt: js.Runtime, doc: base.NodeId, text: str, options: html
     rt.host.doc.root = doc
     rt.host.doc.quirks = .No
     rt.host.doc.log_mutations = false
+    let made = rt.host.doc.nodes.len()
     let p = html.Parser.new(options)
     p.feed_text(mut rt.host.doc, text)
     p.finish()
     while !(p.run(mut rt.host.doc) is .Done) {}
+    // Its handlers never run, but a script can listen.
+    let _ = markup_made(mut rt.host, made)
     if rt.host.doc.more.get_cloned(doc.ix) is .Some(i) {
         let info = i.clone()
         info.quirks = rt.host.doc.quirks
