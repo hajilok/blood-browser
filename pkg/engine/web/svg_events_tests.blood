@@ -1,0 +1,23 @@
+namespace web
+
+test "markup: SVG animations say when they would begin and end" {
+    assert tasks("<svg><animate onbegin='L.push(event.type)' onend='L.push(event.type)' attributeName=x dur=.05s></svg>", 2)? == "\"beginEvent endEvent\""
+    assert tasks("<svg><set id=a begin=indefinite onbegin='L.push(1)'/><animate id=b begin='q.click;20ms' attributeName=x /></svg><script>b.addEventListener('beginEvent',e=>L.push(e.target.id))</script>", 1)? == "\"b\""
+    assert tasks("<div id=d></div><script>onload=()=>setTimeout(()=>d.innerHTML='<svg><animateMotion onbegin=L.push(this.tagName)>',5)</script>", 1)? == "\"animateMotion\""
+}
+
+test "SVG clock values" {
+    assert clock_value("01:30:00.5") == .Some(5400.5) && clock_value("2:10") == .Some(130.0)
+    assert clock_value(" 2min ") == .Some(120.0) && clock_value("250ms") == .Some(0.25) && clock_value(".5") == .Some(0.5)
+    assert clock_value("indefinite").is_none() && clock_value("").is_none() && clock_offset("-1s") == .Some(-1.0)
+}
+
+test "SVG begin events and media to look at are work left on the page" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    h.schedule(.TimedBegin, 1, 60_000, false)
+    assert !hydration_task(h, now())
+    h.schedule(.TimedBegin, 1, 0, false)
+    assert hydration_task(h, now())
+}

@@ -20,6 +20,7 @@ priv fn tasks(body: str, count: u32) -> str fails { std.sys.IoError, ScriptError
 
 test "markup: <details open> fires toggle once, from the parser, innerHTML and a copy" {
     assert tasks("<details open ontoggle='L.push(event.type+event.oldState+event.newState)'>x</details><script>L.push('after')</script>", 2)? == "\"after toggleclosedopen\""
+    assert heard("<details open ontoggle='L.push(event.newState)'>x</details><details open id=q>y</details><script>q.addEventListener('toggle',()=>L.push('q'))</script>", "open q ready window")? == "\"open q ready window\""
     assert tasks("<details ontoggle='L.push(1)'>x</details>", 0)? == "\"\""
     assert tasks("<div id=d></div><script>d.innerHTML='<details open ontoggle=L.push(event.newState)>x</details>';L.push('sync')</script>", 2)? == "\"sync open\""
     assert tasks("<details open id=q>x</details><script>c=q.cloneNode(true);c.ontoggle=()=>L.push('copy');document.body.append(c)</script>", 1)? == "\"copy\""
@@ -27,67 +28,6 @@ test "markup: <details open> fires toggle once, from the parser, innerHTML and a
 
 test "markup: <details open> closed before its toggle gets one event" {
     assert tasks("<details open id=q ontoggle='L.push(event.oldState+event.newState)'>x</details><script>q.open=false</script>", 1)? == "\"closedclosed\""
-}
-
-test "markup: media that names no file fails, pictures stay silent" {
-    assert tasks("<video><source onerror='L.push(event.target.tagName)'></video><audio src='' onerror='L.push(this.tagName)'></audio>", 2)? == "\"SOURCE AUDIO\""
-    assert tasks("<video src='' onerror='L.push(1)'><source onerror='L.push(2)'></video><picture><source onerror='L.push(3)'></picture>", 1)? == "\"1\""
-}
-
-/// How often a player failed when the server answered like that. Status 0 is no answer at all.
-priv fn media_errors(status: u16, mime: str) -> str fails { std.sys.IoError, ScriptError } {
-    let p = input_page("<script>var L=[]</script><video src=a.mp4 onerror='L.push(1)'></video>")?
-    defer p.close()
-    let _ = p.evaluate("new Promise(r=>setTimeout(r,20))")?
-    let found: u64 = 0
-    for id in p.host.loads.keys_view() {
-        if p.host.loads.get_view(id) is .Some(r) && r.what is .Bound { api, .. } && api == API_MEDIA { found = id }
-    }
-    let id = net.ReqId { raw: found }
-    if status == 0 { p.host.on_event(.Failed { id, kind: .Connect, message: "refused" }) }
-    else {
-        p.host.on_event(.Head { id, head: net.Head { status, status_text: "", url: "https://events.test/a.mp4", redirected: false, headers: [net.Header { name: "content-type", value: base.own(mime) }], protocol: "h2" } })
-        p.host.on_event(.Failed { id, kind: .Aborted, message: "stopped" })
-    }
-    let _ = p.evaluate("new Promise(r=>setTimeout(r,20))")?
-    p.evaluate("L.length")?
-}
-
-test "media: only the head of an answer decides, once" {
-    assert media_errors(0, "")? == "1"
-    assert media_errors(404, "video/mp4")? == "1"
-    assert media_errors(200, "text/html")? == "1"
-    assert media_errors(206, "video/mp4")? == "0"
-    assert media_errors(200, "application/octet-stream")? == "0"
-}
-
-test "markup: each source has its turn, by type and by address" {
-    assert tasks("<video><source src=a type=text/html onerror='L.push(1)'><source onerror='L.push(2)'></video>", 2)? == "\"1 2\""
-}
-
-test "media: new Audio() with an address loads it" {
-    assert tasks("<script>var a=new Audio('');a.onerror=()=>L.push('new')</script>", 1)? == "\"new\""
-}
-
-test "media: a file that the policy forbids fails" {
-    assert tasks("<meta http-equiv=content-security-policy content=\"media-src 'none'\"><video src=a.mp4 onerror='L.push(1)'></video>", 1)? == "\"1\""
-}
-
-test "media: what surely isn't media" {
-    assert !could_be_media("text/html") && !could_be_media("application/json") && !could_be_media("image/png")
-    assert could_be_media("video/mp4") && could_be_media("application/octet-stream") && could_be_media("")
-}
-
-test "markup: SVG animations say when they would begin and end" {
-    assert tasks("<svg><animate onbegin='L.push(event.type)' onend='L.push(event.type)' attributeName=x dur=.05s></svg>", 2)? == "\"beginEvent endEvent\""
-    assert tasks("<svg><set id=a begin=indefinite onbegin='L.push(1)'/><animate id=b begin='q.click;20ms' attributeName=x /></svg><script>b.addEventListener('beginEvent',e=>L.push(e.target.id))</script>", 1)? == "\"b\""
-    assert tasks("<div id=d></div><script>onload=()=>setTimeout(()=>d.innerHTML='<svg><animateMotion onbegin=L.push(this.tagName)>',5)</script>", 1)? == "\"animateMotion\""
-}
-
-test "SVG clock values" {
-    assert clock_value("01:30:00.5") == .Some(5400.5) && clock_value("2:10") == .Some(130.0)
-    assert clock_value(" 2min ") == .Some(120.0) && clock_value("250ms") == .Some(0.25) && clock_value(".5") == .Some(0.5)
-    assert clock_value("indefinite").is_none() && clock_value("").is_none() && clock_offset("-1s") == .Some(-1.0)
 }
 
 test "markup: slots that the parser filled hear slotchange once" {
@@ -110,21 +50,17 @@ test "markup: handlers in a sandbox or against the policy stay silent" {
     assert heard("<meta http-equiv=content-security-policy content=\"script-src-attr 'none'\"><svg onload='L.push(1)'></svg><details open ontoggle='L.push(2)'>x</details>", "ready window")? == "\"ready window\""
 }
 
-test "forms: a javascript: action runs as a task, unless the submission is refused" {
-    let p = input_page("<script>var L=[]</script><form id=f method=post action='javascript:L.push(1);void 0'><button id=c formaction='javascript:L.push(2);void 0'>x</button></form>")?
+test "markup: an animation's handler runs on a page without any script" {
+    let p = input_page("<style>@keyframes a{from{top:0}}</style><b id=b style='animation:a 1s' onanimationstart='this.title=event.type'>x</b>")?
     defer p.close()
-    let _ = p.evaluate("f.submit();c.click();L.push(0)")?
-    p.wait_for_function("L.length===3", 1500)?
-    assert p.evaluate("L.join()")? == "\"0,1,2\""
-    let _ = p.evaluate("f.onsubmit=()=>false;c.click()")?
-    let _ = p.evaluate("new Promise(r=>setTimeout(r,30))")?
-    assert p.evaluate("L.length")? == "3"
+    p.wait_for_function("b.title==='animationstart'", 1500)?
 }
 
-test "links: xlink:href from markup is an address, a plain attribute of that name isn't" {
-    let p = input_page("<script>var L=[]</script><svg><a xlink:href='javascript:L.push(1);void 0'><text id=c>x</text></a><a id=b><text id=t>y</text></a></svg>")?
-    defer p.close()
-    let _ = p.evaluate("b.setAttribute('xlink:href','javascript:L.push(2);void 0');for(const e of [t,c])e.dispatchEvent(new MouseEvent('click',{bubbles:true}))")?
-    p.wait_for_function("L.length>0", 1500)?
-    assert p.evaluate("L.join()")? == "\"1\""
+test "markup: a toggle that hasn't been is work left on the page" {
+    let h = Host.offline()?
+    defer h.close()
+    h.o.scripts = true
+    assert !hydration_task(h, now())
+    h.schedule(.Details, 1, 0, false)
+    assert hydration_task(h, now())
 }

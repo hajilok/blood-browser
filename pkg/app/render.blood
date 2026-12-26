@@ -72,7 +72,7 @@ priv fn run_job(job: Job, move io: net.Handle, mut cache: web.WorkerFonts, retai
     let reuse = cache.scripts.enabled && job.session_ticket != 0 && share && job.cookies.is_empty()
     if reuse { std.mem.swap(mut page.host.script_cache, mut cache.scripts) }
     if job.timings { page.host.clock.add("page setup", (std.perf.now_ns() - opened) / 1000) }
-    let out = work(mut page, job) catch { web.LoadError { kind, message } => Output.failed(fail_kind(kind), message) }
+    let out = render_page(mut page,job)
     let at = page.loaded()
     out.url = at.url.clone()
     out.status = at.status
@@ -91,6 +91,20 @@ priv fn run_job(job: Job, move io: net.Handle, mut cache: web.WorkerFonts, retai
     let pipe = if reuse && out.ok() { page.release_reusing(mut cache.scripts) } else { web.Page.release_io(move page) }
     if job.timings { out.timings.push(Timing { stage: "page close", us: (std.perf.now_ns() - closing) / 1000 }) }
     (move out,move pipe)
+}
+
+priv fn render_page(mut page: web.Page, job: Job) -> Output needs { std.tasks.Tasks } {
+    if page.host.o.visuals && job.scripts && std.tasks.Tasks.width() >= 4 {
+        webgl.with_pool({ move pool =>
+            let old = std.mem.replace(mut page.host.gl_pool,.Some(move pool))
+            if move old is .Some(prior) { prior.close() }
+            finish_job(mut page,job)
+        })
+    } else { finish_job(mut page,job) }
+}
+
+priv fn finish_job(mut page: web.Page, job: Job) -> Output needs { std.tasks.Tasks } {
+    work(mut page,job) catch { web.LoadError { kind, message } => Output.failed(fail_kind(kind), message) }
 }
 
 /// Unlike a one-shot CLI job the service has an I/O task standing by.
@@ -122,7 +136,8 @@ priv fn render_pooled(job:Job, move io:net.Handle, mut cache:web.WorkerFonts) ->
 /// For optimized builds. Walks over trees nest as deep as the trees are. The worst kinds
 /// take 5.5 kB a level, and what is called last up to 1.2 MB: under 5 MB of the 8 MB stack. tests/smoke/depth.mjs checks it
 /// in every mode with 6 MB; measure again before raising this.
-priv const NATIVE_DEPTH: u32 = 640
+// Windows preview builds use the unoptimized Job default.
+priv const NATIVE_DEPTH: u32 = if std.os.target() is .Windows { 92 } else { 640 }
 
 priv fn page_options(job: Job) -> web.PageOptions {
     let shot = job.what is .Screenshot | .Pdf || (job.what is .Render && (job.outputs.is_empty() || job.outputs.contains(.Screenshot)))
@@ -341,6 +356,7 @@ priv fn fail_kind(k: web.LoadFail) -> FailKind {
 /// What the I/O thread needs from a job.
 priv fn net_config(job: Job) -> net.Config fails { web.LoadError } {
     let c = net.Config {
+        windows_roots: std.os.target() is .Windows
         prefer_markdown: job.what is .Markdown && job.prefer_markdown
         user_agent: job.user_agent.clone(), insecure: job.insecure, allow_private: job.allow_private, allow_file: job.allow_file
         http2: job.http2, clock_ms: job.clock_ms, no_proxy: job.no_proxy.clone(), host_rules: job.host_rules.clone(), block_hosts: job.block_hosts.clone(), timeout_ms: job.timeout_ms

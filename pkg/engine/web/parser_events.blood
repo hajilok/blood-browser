@@ -48,6 +48,20 @@ priv fn fragment_made(mut rt: js.Runtime, first: u64) {
     }
 }
 
+/// The document is about to be ready: `<details open>` from the parser that hasn't told anyone does it now.
+priv fn toggle_parsed(mut p: Page) {
+    if p.host.view.scripts.unfolded.is_empty() { return }
+    let opens = p.host.view.scripts.opens
+    // Without a script on the page only an attribute can listen.
+    let heard = p.host.view.scripts.realm != NO_SLOT || p.host.doc.atoms.find("ontoggle").is_some()
+    for ix in p.host.view.scripts.unfolded.clone() {
+        if p.host.view.retired || p.host.view.scripts.opens != opens { return }
+        p.host.cancel_callback(.Details, ix)
+        if heard { let _ = dispatch(mut p, .Callback { kind: .Details, handle: ix, stamp_ms: 0.0 }) }
+    }
+    if !heard { p.host.view.scripts.unfolded.clear() }
+}
+
 /// An `<svg>` that isn't part of another drawing.
 priv fn outer_svg(d: dom.Document, n: base.NodeId) -> bool {
     let up = d.at(n).parent

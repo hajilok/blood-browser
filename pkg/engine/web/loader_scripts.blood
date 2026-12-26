@@ -51,6 +51,7 @@ pub struct Scripts {
     pub media: Vec<u32> = []
     /// Requests for media that got their answer and were stopped.
     pub media_answered: Vec<u64> = []
+    /// The parser made some, and their first nodes haven't been told yet.
     pub slots: bool = false
     pub write_depth: u32 = 0
     pub suspended: bool = false
@@ -298,6 +299,8 @@ priv fn script_tasks(mut p: Page) -> bool {
             }
             if p.host.view.scripts.opens != opens { changed = true; continue }
             if p.host.view.scripts.next == p.host.view.scripts.deferred.len() {
+                toggle_parsed(mut p)
+                if p.host.view.scripts.opens != opens { changed = true; continue }
                 if std.mem.take(mut p.host.view.scripts.slots) && (p.host.view.scripts.realm != NO_SLOT || p.host.doc.atoms.find("onslotchange").is_some()) {
                     let _ = dispatch(mut p, .Slots)
                     if p.host.view.scripts.opens != opens { changed = true; continue }
